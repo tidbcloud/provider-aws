@@ -106,6 +106,24 @@ type connector struct {
 	log  logging.Logger
 }
 
+// AWS defaults the accepter to the requester's region.
+func peerRegion(p svcapitypes.VPCPeeringConnectionParameters) string {
+	if p.PeerRegion != nil {
+		return *p.PeerRegion
+	}
+	return p.Region
+}
+
+func validateRouteInputs(p svcapitypes.VPCPeeringConnectionParameters, internal bool) error {
+	if aws.StringValue(p.VPCID) == "" || aws.StringValue(p.PeerCIDR) == "" {
+		return errors.New("vpcID and peerCidr are required for peering routes")
+	}
+	if internal && aws.StringValue(p.PeerVPCID) == "" {
+		return errors.New("peerVPCID is required for internal peering routes")
+	}
+	return nil
+}
+
 func (c *connector) Connect(ctx context.Context, mg cpresource.Managed) (managed.ExternalClient, error) {
 	cr, ok := mg.(*svcapitypes.VPCPeeringConnection)
 	if !ok {
@@ -129,7 +147,7 @@ func (c *connector) Connect(ctx context.Context, mg cpresource.Managed) (managed
 	}
 	if isInternal {
 		external.isInternal = true
-		peerCfg, err := awsclient.GetConfig(ctx, c.kube, mg, *cr.Spec.ForProvider.PeerRegion)
+		peerCfg, err := awsclient.GetConfig(ctx, c.kube, mg, peerRegion(cr.Spec.ForProvider))
 		if err != nil {
 			return nil, err
 		}
@@ -325,6 +343,12 @@ func (e *external) Update(ctx context.Context, mg cpresource.Managed) (managed.E
 	_, hostZoneReady := cr.GetAnnotations()[hostedZoneEnsured]
 	_, attributeReady := cr.GetAnnotations()[attributeModified]
 
+	if !routeTableReady && cr.Status.AtProvider.VPCPeeringConnectionID != nil {
+		if err := validateRouteInputs(cr.Spec.ForProvider, e.isInternal); err != nil {
+			return managed.ExternalUpdate{}, err
+		}
+	}
+
 	if !attributeReady && cr.Status.AtProvider.VPCPeeringConnectionID != nil {
 		_, err := e.client.ModifyVpcPeeringConnectionOptions(ctx, &ec2.ModifyVpcPeeringConnectionOptionsInput{
 			VpcPeeringConnectionId: cr.Status.AtProvider.VPCPeeringConnectionID,
@@ -391,7 +415,7 @@ func (e *external) Update(ctx context.Context, mg cpresource.Managed) (managed.E
 			HostedZoneId: cr.Spec.ForProvider.HostZoneID,
 			VPC: &route53types.VPC{
 				VPCId:     cr.Spec.ForProvider.PeerVPCID,
-				VPCRegion: route53types.VPCRegion(*cr.Spec.ForProvider.PeerRegion),
+				VPCRegion: route53types.VPCRegion(peerRegion(cr.Spec.ForProvider)),
 			},
 		}
 		_, err := e.route53Client.CreateVPCAssociationAuthorization(ctx, vpcAssociationAuthorizationInput)
@@ -431,6 +455,11 @@ func (e *external) Delete(ctx context.Context, mg cpresource.Managed) error { //
 	if !ok {
 		return errors.New(errUnexpectedObject)
 	}
+	if cr.Status.AtProvider.VPCPeeringConnectionID != nil {
+		if err := validateRouteInputs(cr.Spec.ForProvider, e.isInternal); err != nil {
+			return err
+		}
+	}
 	cr.Status.SetConditions(xpv1.Deleting())
 
 	// hostZoneID is optional
@@ -439,7 +468,7 @@ func (e *external) Delete(ctx context.Context, mg cpresource.Managed) error { //
 			HostedZoneId: cr.Spec.ForProvider.HostZoneID,
 			VPC: &route53types.VPC{
 				VPCId:     cr.Spec.ForProvider.PeerVPCID,
-				VPCRegion: route53types.VPCRegion(*cr.Spec.ForProvider.PeerRegion),
+				VPCRegion: route53types.VPCRegion(peerRegion(cr.Spec.ForProvider)),
 			},
 		})
 		if err != nil && !strings.Contains(err.Error(), "VPCAssociationAuthorizationNotFound") {
