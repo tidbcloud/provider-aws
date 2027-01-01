@@ -33,6 +33,8 @@ require (
 	github.com/mitchellh/copystructure v1.0.0
 	github.com/onsi/gomega v1.24.2
 	github.com/pkg/errors v0.9.1
+	golang.org/x/net v0.17.0 // indirect
+	google.golang.org/grpc v1.56.3 // indirect
 	gopkg.in/alecthomas/kingpin.v2 v2.2.6
 	k8s.io/api v0.26.1
 	k8s.io/apimachinery v0.26.1
